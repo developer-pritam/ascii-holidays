@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Snow globe drone show</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #020106; overflow: hidden; cursor: pointer; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+<canvas></canvas>
+<script>
+// Every drone is one glowing dot. Nothing is recorded: each frame is worked out from the time alone.
+const canvas = document.querySelector("canvas"), pen = canvas.getContext("2d");
+const glow = document.createElement("canvas"), soft = glow.getContext("2d");
+const TAU = Math.PI * 2, GOLDEN = Math.PI * (3 - Math.sqrt(5));
+const clamp = (v, a = 0, b = 1) => Math.min(Math.max(v, a), b);
+const ease = (v) => ((v = clamp(v)), v * v * v * (v * (v * 6 - 15) + 10)); // starts and lands at zero speed
+const mix = (a, b, k) => a + (b - a) * k;
+const rand = (i) => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+
+// The stage is 1600 x 950 units with 0,0 in the middle, whatever the size of the window.
+let W, H, U;
+function resize() {
+  W = canvas.width = innerWidth * devicePixelRatio;
+  H = canvas.height = innerHeight * devicePixelRatio;
+  U = Math.min(W / 1600, H / 950);
+  glow.width = Math.ceil(W / 4);
+  glow.height = Math.ceil(H / 4);
+}
+
+// ---------- the city: dark blocks with a few windows still lit ----------
+const blocks = [];
+for (let x = -1500, i = 0; x < 1500; i++) {
+  const w = 26 + rand(i) * 60, tall = rand(i + 50) > 0.8 ? 70 : 0;
+  blocks.push({ x, w, h: 34 + rand(i + 900) * 62 + tall, id: i });
+  x += w;
+}
+const roof = (x) => 475 - (blocks.find((b) => x >= b.x && x < b.x + b.w)?.h ?? 40);
+function city(t) {
+  const sky = pen.createLinearGradient(0, H / 2 + 190 * U, 0, H / 2 + 475 * U);
+  sky.addColorStop(0, "rgba(40,14,84,0)");
+  sky.addColorStop(1, "rgba(74,28,132,.42)");
+  pen.fillStyle = sky;
+  pen.fillRect(0, H / 2, W, H);
+  for (const b of blocks) {
+    pen.fillStyle = "#050409";
+    pen.fillRect(W / 2 + b.x * U, H / 2 + (475 - b.h) * U, b.w * U + 1, b.h * U + H);
+    if (b.h > 110) pen.fillRect(W / 2 + (b.x + b.w / 2) * U, H / 2 + (450 - b.h) * U, 2 * U, 26 * U); // antenna
+    for (let wx = 7; wx < b.w - 6; wx += 9) for (let wy = 9; wy < b.h - 4; wy += 12) {
+      const r = rand(b.id * 97 + wx * 13 + wy);
+      if (r < 0.84) continue;
+      pen.fillStyle = `rgba(255,214,150,${0.25 + 0.4 * rand(r * 999) + 0.08 * Math.sin(t * 2 + r * 90)})`;
+      pen.fillRect(W / 2 + (b.x + wx) * U, H / 2 + (475 - b.h + wy) * U, 3 * U, 4 * U);
+    }
+  }
+}
+
+// ---------- formations: where drone i belongs, as [x, y, z, hue, saturation, light] ----------
+function ground(i) {
+  const x = mix(-620, 620, rand(i + 7));
+  return [x, roof(x) - 3, 0, 18, 80, 40 + 22 * rand(i + 3)];
+}
+function sphere(i, t) { // a golden-angle spiral spaces the dots evenly
+  const y = 1 - (2 * (i + 0.5)) / COUNT, r = Math.sqrt(1 - y * y), a = i * GOLDEN + t * 0.55;
+  return [Math.cos(a) * r * 285, y * 285 - 60, Math.sin(a) * r * 285, 14 + 18 * y, 88, 72];
+}
+// Turn words into dots: print them on a hidden canvas and keep a grid of the inked pixels.
+function dotsOf(text, size, step, y, weight = 900) {
+  const c = document.createElement("canvas"), g = c.getContext("2d", { willReadFrequently: true });
+  c.width = 1500;
+  c.height = Math.ceil(size * 1.3);
+  g.font = `${weight} ${size}px Arial, Helvetica, sans-serif`;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(text, 750, c.height / 2, 1400);
+  const ink = g.getImageData(0, 0, c.width, c.height).data, dots = [];
+  for (let row = 0, py = 0; py < c.height; py += step * 0.866, row++)
+    for (let px = (row % 2) * step / 2; px < c.width; px += step)
+      if (ink[(Math.floor(py) * c.width + Math.floor(px)) * 4 + 3] > 120) dots.push([px - 750, py - c.height / 2 + y]);
+  return dots;
+}
+
+// ---------- flying: follow the list of stages, leaving at slightly different times ----------
+function fly(i, t) {
+  let p = ground(i);
+  for (const [at, shape, travel, wait] of STAGES) {
+    const k = ease((t - at - rand(i * 3 + at * 10) * wait) / travel);
+    if (k <= 0) break;
+    const q = shape(i, t), bend = Math.sin(k * Math.PI) * 70; // curve a little on the way
+    const turn = rand(i + 41) * TAU;
+    p = q.map((v, n) => mix(p[n], v, k));
+    p[0] += Math.cos(turn + k * 3) * bend;
+    p[1] += Math.sin(turn + k * 3) * bend * 0.7;
+  }
+  return p;
+}
+function drones(t) {
+  pen.globalCompositeOperation = "lighter";
+  pen.lineCap = "round";
+  for (let i = 0; i < COUNT; i++) {
+    const [x, y, z, h, s, l] = fly(i, t), [ox, oy, oz] = fly(i, t - 0.045);
+    const near = 1500 / (1500 - z), was = 1500 / (1500 - oz), far = Math.hypot(x - ox, y - oy);
+    const trail = Math.min(1, 24 / (far + 0.01)) * (far < 200); // short light trails, none for a flake that wraps around
+    const fade = clamp(0.66 + z / 620, 0.2, 1) * clamp(12 / far, 0.4, 1); // the far side is dimmer
+    pen.strokeStyle = `hsla(${h},${s}%,${l}%,${fade})`;
+    pen.lineWidth = 4.3 * U * near;
+    pen.beginPath();
+    pen.moveTo(W / 2 + mix(x * near, ox * was, trail) * U, H / 2 + mix(y * near, oy * was, trail) * U);
+    pen.lineTo(W / 2 + x * near * U + 0.01, H / 2 + y * near * U);
+    pen.stroke();
+  }
+}
+
+// ---------- fireworks: one shell every BEAT seconds ----------
+const BEAT = 0.8;
+function fireworks(t) {
+  for (let n = Math.max(0, Math.floor((t - FIRE) / BEAT) - 3); FIRE + n * BEAT < t; n++) {
+    const age = t - FIRE - n * BEAT, side = n % 2 ? 1 : -1;
+    const x = side * (430 + 250 * rand(n + 5)), y = mix(-330, 120, rand(n + 70)), hue = Math.floor(rand(n + 20) * 360);
+    if (age < 0.5) { // the climb
+      const k = age / 0.5, from = mix(420, y, 1 - (1 - k) ** 2);
+      line(x, from, x, from + 46 * (1 - k), `hsla(40,100%,80%,${0.8 - 0.5 * k})`, 3);
+      continue;
+    }
+    const b = (age - 0.5) / 1.7, reach = (90 + 80 * rand(n + 33)) * (1 - (1 - b) ** 3);
+    if (b > 1) continue;
+    for (let j = 0; j < 64; j++) {
+      const a = (j / 64) * TAU, r = reach * (n % 3 ? 0.55 + 0.45 * rand(j + n * 64) : 1), tail = r * mix(0.8, 0.96, b), drop = 46 * b * b;
+      line(x + Math.cos(a) * tail, y + Math.sin(a) * tail + drop, x + Math.cos(a) * r, y + Math.sin(a) * r + drop, `hsla(${hue + (j % 2) * 30},95%,68%,${(1 - b) ** 1.1})`, 4);
+    }
+  }
+}
+function line(x1, y1, x2, y2, color, width) {
+  pen.strokeStyle = color;
+  pen.lineWidth = width * U;
+  pen.beginPath();
+  pen.moveTo(W / 2 + x1 * U, H / 2 + y1 * U);
+  pen.lineTo(W / 2 + x2 * U, H / 2 + y2 * U);
+  pen.stroke();
+}
+
+// ---------- one frame ----------
+function draw(t) {
+  pen.globalCompositeOperation = "source-over";
+  pen.fillStyle = "#020106";
+  pen.fillRect(0, 0, W, H);
+  city(t);
+  drones(t);
+  fireworks(t);
+  soft.globalCompositeOperation = "copy"; // the glow is the same picture, small and blurred, added on top
+  soft.filter = `blur(${2.6 * U}px)`;
+  soft.drawImage(canvas, 0, 0, glow.width, glow.height);
+  pen.globalAlpha = 0.85;
+  pen.drawImage(glow, 0, 0, W, H);
+  pen.globalAlpha = 1;
+}
+
+// ---------- this show: a snow globe ----------
+const COUNT = 4800, FIRE = 1e9, LENGTH = 19, SHAKE = 8.6, R = 285, MIDDLE = -90;
+const NAME = decodeURIComponent(location.hash.slice(1)); // index.html#Sam
+const WORDS = dotsOf(NAME ? "LET IT SNOW " + NAME.toUpperCase() : "LET IT SNOW", 74, 7, 322, 700);
+const GLASS = 640, BASE = 420, SNOW = 760, FLAKES = 420, FIR = 620;
+const LEFT = -166, WALL = 170, TALL = 112, FLOOR = 70; // the house
+const even = (n) => [(n * 0.7548776662) % 1, (n * 0.5698402910) % 1]; // spreads dots without clumps
+const drift = (x) => 62 + 12 * Math.sin(x / 60); // the snow line inside
+const rattle = (t) => { const s = t - SHAKE; return s > 0 && s < 1 ? Math.sin(s * 38) * 34 * (1 - s) : 0; };
+
+function globe(i, t) {
+  const p = part(i, t);
+  if (i >= WORDS.length) p[0] += rattle(t);
+  return p;
+}
+function part(i, t) {
+  if (i < WORDS.length) return [...WORDS[i], 0, 200, 90, 84];
+  i -= WORDS.length;
+  if (i < GLASS) { // the glass turns slowly; half of it is a bright rim
+    const a = i * GOLDEN + t * 0.3, y = 1 - (2 * (i + 0.5)) / GLASS, r = Math.sqrt(1 - y * y);
+    if (i % 2) return [Math.cos(i * GOLDEN) * R, MIDDLE + Math.sin(i * GOLDEN) * R, 0, 205, 90, 76];
+    return [Math.cos(a) * r * R, MIDDLE + y * R, Math.sin(a) * r * R, 212, 80, 42];
+  }
+  i -= GLASS;
+  if (i < BASE) { // a wooden foot, wider at the bottom
+    const k = (i % 10) / 9, u = Math.floor(i / 10) / (BASE / 10 - 1);
+    return [mix(-1, 1, u) * mix(168, 226, k), mix(164, 250, k), 30, 28, 85, k === 0 || k === 1 ? 66 : 46];
+  }
+  i -= BASE;
+  if (i < SNOW) { // the ground
+    const [u, v] = even(i), x = mix(-236, 236, u), floor = MIDDLE + Math.sqrt(R * R - x * x) - 10;
+    return [x, mix(drift(x), floor, v), 0, 210, 60, v < 0.12 ? 92 : 74];
+  }
+  i -= SNOW;
+  if (i < FLAKES) { // falling snow: it wraps from the bottom back to the top, and swirls after a shake
+    const s = Math.max(0, t - SHAKE), wild = 5 * (1 - Math.exp(-s * 1.4)), a = rand(i) * TAU + wild + t * 0.12;
+    const r = R * 0.93 * Math.sqrt(rand(i + 500)), x = Math.cos(a) * r, top = MIDDLE - Math.sqrt(R * R * 0.86 - x * x);
+    const fall = (rand(i + 900) + t * (0.05 + 0.07 * rand(i + 40)) + wild * 0.12) % 1;
+    return [x, mix(top, drift(x), fall), 40, 205, 50, 90];
+  }
+  i -= FLAKES;
+  if (i < FIR) { // a small tree next to the house
+    const k = Math.sqrt((i + 0.5) / FIR), side = mix(-1, 1, (i * 0.618034) % 1), w = 10 + 50 * k + 22 * ((k * 3) % 1);
+    const x = 128 + side * w, y = mix(-168, 66, k), bulb = i % 11 === 0, on = Math.sin(t * 4 + i) > -0.2 ? 74 : 45;
+    return bulb ? [x, y, 30, [2, 46, 200][i % 3], 100, on] : [x, y, 10, 134, 85, 46];
+  }
+  i -= FIR;
+  const [u, v] = even(i);
+  if (i % 5 < 2) { // the roof, covered in snow
+    const k = Math.sqrt(v);
+    return [LEFT + WALL / 2 + mix(-1, 1, u) * (WALL / 2 + 20) * k, FLOOR - TALL - 84 * (1 - k), 10, 208, 60, 88];
+  }
+  const x = u * WALL, y = v * TALL, door = Math.abs(x - 85) < 15 && y < 58, pane = Math.abs(Math.abs(x - 85) - 50) < 18 && y > 36 && y < 80;
+  if (pane) return [LEFT + x, FLOOR - y, 14, 46, 100, 74 + 8 * Math.sin(t * 7)]; // someone is home
+  return [LEFT + x, FLOOR - y, 10, door ? 28 : 350, door ? 80 : 80, door ? 34 : 50];
+}
+
+const STAGES = [ // start, shape, seconds in the air, spread between the first and last drone
+  [0.1, sphere, 1.7, 0.7],
+  [3.7, globe, 1.7, 0.8],
+];
+
+let began = performance.now();
+function loop(now) {
+  draw(((now - began) / 1000) % LENGTH);
+  requestAnimationFrame(loop);
+}
+addEventListener("resize", resize);
+addEventListener("click", () => (began = performance.now())); // click to watch it again
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
