@@ -4,7 +4,7 @@ Three small pages from my reels. Plain HTML, CSS and JavaScript: no build step, 
 
 | Folder | What it does |
 |---|---|
-| [`christmas-tree`](christmas-tree) | A program shaped like a Christmas tree that lights up its own source code. Every letter `o` in the code is a light. |
+| [`christmas-tree`](christmas-tree) | A program shaped like a Christmas tree. It types itself out character by character, then lights up its own source code. Every letter `o` in the code is a light. |
 | [`new-year-2027`](new-year-2027) | Counts down to midnight on your clock, blows up 2026 and builds 2027 from the pieces. |
 | [`snow-globe`](snow-globe) | A snow globe made of text. Click it to shake it, then watch what is inside. |
 
@@ -26,12 +26,12 @@ The tree says "Merry Christmas, Mom", and so on. If you host the page, you can s
 
 ## How the tree works
 
-The page reads its own `<script>`, then draws each character back at the same row and column. A character turns green once the light reaches its row, and every `o` gets a colour and a glow.
+The page reads its own `<script>`, then types each character back at the same row and column. A character turns green once the light reaches its row, and every `o` gets a colour and a glow.
 
 `readable.js` is the same program with normal formatting. Edit that file, then run `node shape.mjs` to fold it back into a tree. The script only moves whitespace and adds `/*ooo*/` comments, so the program itself does not change.
 
 ## How the other two work
 
-`ascii.js` draws a normal canvas scene at a very small size (120 × 63 pixels), then prints one character for each pixel. Bright pixels get heavy characters like `@`, dark ones get a dot. `script.js` draws the scene, and every frame depends only on the time.
+`ascii.js` draws a normal canvas scene at a very small size (120 × 63 pixels), then types one character for each pixel. Bright pixels get heavy characters like `@`, dark ones get a dot. `script.js` draws the scene, and every frame depends only on the time.
 
 Made by [@developerpritam](https://www.instagram.com/developerpritam/)

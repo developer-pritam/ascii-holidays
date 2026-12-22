@@ -1,12 +1,12 @@
 // A snow globe you can shake. There is a smaller snow globe inside it.
 const W = 960, H = 760, CX = 480, CY = 340, R = 300, SHAKE = 0.3;
 const MINI = 0.125, MINI_X = 479, MINI_Y = 492;   // the small globe on the village square
-const ZOOM_FROM = 11, END = 15;
+const ZOOM_FROM = 9.3, END = 13.3;
 
 const HOUSES = [ // x, ground, width, height, wall colour, when the lights come on
-  [300, 500, 84, 66, "#a8543c", 4.4], [392, 474, 70, 60, "#4f7a8c", 4.9],
-  [566, 474, 72, 64, "#8a5a86", 5.4], [654, 500, 88, 70, "#b0803a", 5.9],
-  [240, 480, 54, 50, "#55795a", 6.4], [718, 478, 54, 50, "#9a4a4a", 6.9],
+  [300, 500, 84, 66, "#a8543c", 3.4], [392, 474, 70, 60, "#4f7a8c", 3.8],
+  [566, 474, 72, 64, "#8a5a86", 4.2], [654, 500, 88, 70, "#b0803a", 4.6],
+  [240, 480, 54, 50, "#55795a", 5], [718, 478, 54, 50, "#9a4a4a", 5.4],
 ];
 const ground = (x) => 500 + 26 * Math.cos((x - CX) / 95) - 18;
 
@@ -64,7 +64,7 @@ function pine(g, s, x, y, size) {
     g.lineTo(x + w, top + size * 0.72);
     g.fill();
   }
-  const lit = clamp((s - 7.5) * 3);
+  const lit = clamp((s - 5.9) * 3);
   for (let i = 0; i < 12; i++) {
     const k = rand(i + 60), wide = size * 0.5 * k;
     g.fillStyle = `hsla(${i * 83},100%,68%,${lit * (0.6 + 0.4 * Math.sin(s * 5 + i * 2))})`;
@@ -171,7 +171,7 @@ function scene(g, s) {
 //#end
 
 function over(g, s) {
-  const show = smooth((s - 8.2) * 3) * smooth((ZOOM_FROM + 0.3 - s) * 4);
+  const show = smooth((s - 6.5) * 3) * smooth((ZOOM_FROM + 0.3 - s) * 4);
   if (show <= 0) return;
   g.globalAlpha = show;
   g.font = '800 34px "JetBrains Mono", monospace';
@@ -187,9 +187,14 @@ function over(g, s) {
 
 const print = ascii(document.querySelector("canvas"), { width: W, height: H, cell: [8, 12], scene, over });
 
+// The globe types itself in first (slowly, then faster), and un-types itself after the zoom.
+const BUILD = 4, ERASE = 0.7;
+const building = (t) => clamp(t / BUILD) ** 1.7 * clamp((BUILD + END + ERASE - t) / ERASE);
+const play = (t) => print(clamp(t - BUILD, 0, END), building(t));
+
 // Live: click, tap or shake your phone to shake the globe.
 let began = null;
-const shake = () => (began = performance.now());
+const shake = () => (began = performance.now() - BUILD * 1000);
 addEventListener("click", shake);
 addEventListener("devicemotion", (e) => {
   const a = e.acceleration;
@@ -197,7 +202,7 @@ addEventListener("devicemotion", (e) => {
 });
 function loop(now) {
   began = began ?? now;
-  print(((now - began) / 1000) % END);
+  play(((now - began) / 1000) % (BUILD + END + ERASE));
   requestAnimationFrame(loop);
 }
 document.fonts.ready.then(() => requestAnimationFrame(loop));

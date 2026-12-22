@@ -148,15 +148,20 @@ function over(g, s) {
 
 const print = ascii(document.querySelector("canvas"), { width: W, height: H, cell: [8, 12], scene, over });
 
+// The picture types itself in first: slowly, then faster.
+const BUILD = 3.4;
+const building = (t) => clamp(t / BUILD) ** 1.7;
+
 // Live: a real countdown to midnight where you are. Click to see the show early.
 let clicked = null;
 addEventListener("click", () => (clicked = performance.now()));
+const opened = performance.now();
 const midnight = new Date(2027, 0, 1);
 function loop() {
   let s = MIDNIGHT - (midnight - Date.now()) / 1000;
   if (clicked !== null) s = (performance.now() - clicked) / 1000;
   if (s > 15) s = 6.5 + ((s - 6.5) % 8);
-  print(s);
+  print(s, building((performance.now() - opened) / 1000));
   requestAnimationFrame(loop);
 }
 document.fonts.ready.then(() => requestAnimationFrame(loop));
