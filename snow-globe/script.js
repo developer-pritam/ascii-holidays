@@ -189,7 +189,7 @@ const print = ascii(document.querySelector("canvas"), { width: W, height: H, cel
 
 // The globe types itself in first (slowly, then faster), and un-types itself after the zoom.
 const BUILD = 4, ERASE = 0.7;
-const building = (t) => clamp(t / BUILD) ** 1.7 * clamp((BUILD + END + ERASE - t) / ERASE);
+const building = (t) => 0.03 + 0.97 * clamp(t / BUILD) ** 1.7 * clamp((BUILD + END + ERASE - t) / ERASE);
 const play = (t) => print(clamp(t - BUILD, 0, END), building(t));
 
 // Live: click, tap or shake your phone to shake the globe.

@@ -150,7 +150,7 @@ const print = ascii(document.querySelector("canvas"), { width: W, height: H, cel
 
 // The picture types itself in first: slowly, then faster.
 const BUILD = 3.4;
-const building = (t) => clamp(t / BUILD) ** 1.7;
+const building = (t) => 0.03 + 0.97 * clamp(t / BUILD) ** 1.7;
 
 // Live: a real countdown to midnight where you are. Click to see the show early.
 let clicked = null;

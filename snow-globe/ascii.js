@@ -62,7 +62,7 @@ function ascii(out, { width, height, cell: [cw, ch], scene, over }) {
 const SEEN = 0.3; // darker than this is background and is not counted as typing
 
 function colour(r, g, b, light, left) {
-  if (left < 0) return light > SEEN ? "#2e416b" : "transparent"; // not typed yet
+  if (left < 0) return "transparent"; // not typed yet
   if (left < 14 && light > SEEN) return "#fff"; // just typed
   const k = 0.45 + 0.55 / Math.max(light, 0.3);
   return `rgb(${r * k},${g * k},${b * k})`;
