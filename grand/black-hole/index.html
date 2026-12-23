@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A black hole that eats code</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: pointer; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+<canvas></canvas>
+<script>
+// A black hole, in one file. No libraries.
+// It opens on its own source code, then eats it.
+// Click to start again. Paste any text (Ctrl+V / Cmd+V) to feed it that instead.
+const canvas = document.querySelector("canvas");
+const gl = canvas.getContext("webgl2", { antialias: false, alpha: false });
+gl.getExtension("EXT_color_buffer_float"); // lets a pixel be brighter than white
+const NAME = decodeURIComponent(location.hash.slice(1)) || "HELLO WORLD"; // index.html#Emma
+let text = document.querySelector("script").textContent, pasted = false;
+
+// The story, in seconds.
+const FALL = 3.3, FLIGHT = 0.95, COLLAPSE = 10.1, BANG = 11.5, LENGTH = 19;
+const ROWS = 50, REACH = 9; // lines of code on screen, outer edge of the disc
+
+const clamp = (v, a = 0, b = 1) => Math.min(Math.max(v, a), b);
+const ease = (a, b, v) => ((v = clamp((v - a) / (b - a))), v * v * v * (v * (v * 6 - 15) + 10));
+const mix = (a, b, k) => a + (b - a) * k;
+const rand = (i) => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+
+// ---------- a little WebGL ----------
+const HEAD = `#version 300 es
+precision highp float;
+#define PI 3.14159265
+float hash(float n) { return fract(sin(n * 127.1 + 311.7) * 43758.5453); }
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+mat2 spin(float a) { return mat2(cos(a), sin(a), -sin(a), cos(a)); }
+`;
+const FULL = `out vec2 uv; void main() { uv = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0; gl_Position = vec4(uv * 2.0 - 1.0, 0, 1); }`;
+function program(vertex, fragment) {
+  const p = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, HEAD + source);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  return p;
+}
+function use(p, values) { // numbers, vectors and textures, matched to the shader by name
+  gl.useProgram(p);
+  let unit = 0;
+  for (const [name, v] of Object.entries(values)) {
+    const at = gl.getUniformLocation(p, name);
+    if (v instanceof WebGLTexture) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, v);
+      gl.uniform1i(at, unit++);
+    } else if (v.length) gl[`uniform${v.length}f`](at, ...v);
+    else gl.uniform1f(at, v);
+  }
+}
+function layer(w, h, mips) { // a picture we can draw into
+  const tex = gl.createTexture(), fb = gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, mips ? 6 : 1, gl.RGBA16F, w, h);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+  for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  return { tex, fb, w, h, free() { gl.deleteTexture(tex); gl.deleteFramebuffer(fb); } };
+}
+function into(target, clear = true) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
+  gl.viewport(0, 0, target ? target.w : canvas.width, target ? target.h : canvas.height);
+  if (clear) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
+}
+const paint = () => gl.drawArrays(gl.TRIANGLES, 0, 3); // one big triangle covers the screen
+
+// ---------- every letter is one small square with a picture of a character on it ----------
+const atlas = gl.createTexture();
+{
+  const c = document.createElement("canvas"), g = c.getContext("2d");
+  c.width = c.height = 1024;
+  g.font = '600 82px "JetBrains Mono", Menlo, Consolas, monospace';
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillStyle = "#fff";
+  for (let i = 0; i < 100; i++) g.fillText(String.fromCharCode(32 + i), (i % 10) * 102.4 + 51, Math.floor(i / 10) * 102.4 + 53);
+  gl.bindTexture(gl.TEXTURE_2D, atlas);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.generateMipmap(gl.TEXTURE_2D);
+}
+const LETTER = `
+layout(location = 0) in vec4 home;   // where it sits in the editor, which character, its number
+layout(location = 1) in vec3 ink;
+layout(location = 2) in vec3 place;  // where it belongs in the name (z = 1 if it has a place)
+uniform float time, aspect;
+out vec2 cell; out vec3 tint; out float heat;
+const float FALL = ${FALL.toFixed(2)}, FLIGHT = ${FLIGHT.toFixed(2)}, BANG = ${BANG.toFixed(2)};
+vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1) - 0.5; }
+void look(vec2 c) { cell = (vec2(mod(home.z, 10.0), floor(home.z / 10.0)) + vec2(c.x * 0.62, -c.y) + 0.5) / 10.0; }
+float leaves() { return FALL * pow(length(home.xy) / 1.9, 1.15) + 0.4 * hash(home.w); } // the nearest go first
+`;
+const INK = `in vec2 cell; in vec3 tint; in float heat; uniform sampler2D atlas; out vec4 color;
+void main() { float a = texture(atlas, cell).a; color = vec4(tint * heat, min(heat, 1.0)) * a; }`;
+
+// 1. in the editor: sit still, then spiral into the middle
+const editor = program(LETTER + `
+void main() {
+  float k = clamp((time - leaves()) / FLIGHT, 0.0, 1.0), r = length(home.xy);
+  float pull = pow(k, 1.7), turn = 3.4 * k * k + 1.2 * k;
+  vec2 c = corner(), at = spin(turn) * home.xy * (1.0 - pull);
+  vec2 body = spin(turn * 1.6 * k) * (c * vec2(0.62, 1.0) * ${(2 / ROWS).toFixed(4)} * 0.84 * (1.0 + 0.9 * k));
+  look(c);
+  tint = mix(ink, vec3(1.0, 0.62, 0.25), smoothstep(0.1, 0.7, k));
+  heat = mix(1.25, 3.4, smoothstep(0.05, 0.8, k)) * smoothstep(1.0, 0.86, k);
+  gl_Position = vec4((at + body) / vec2(aspect, 1.0), 0, 1);
+}`, INK);
+
+// 2. in the disc: seen from straight above, inner letters go round faster
+const orbiting = program(LETTER + `
+uniform float squeeze;
+void main() {
+  float born = leaves() + FLIGHT * 0.75, age = time - born, seed = hash(home.w + 9.0);
+  float r = mix(2.9, 8.6, sqrt(seed)), start = mix(${REACH}.0, r, smoothstep(0.0, 1.6, age));
+  float a = hash(home.w + 4.0) * 2.0 * PI + 9.0 * pow(r, -1.5) * (time + 4.0);
+  r = start * squeeze;
+  a += 7.0 * (1.0 - squeeze);
+  vec2 c = corner();
+  look(c);
+  tint = mix(vec3(1.0, 0.46, 0.16), vec3(1.0, 0.93, 0.78), smoothstep(7.0, 2.6, r));
+  heat = step(0.0, age) * smoothstep(0.0, 0.5, age) * mix(1.5, 4.2, smoothstep(7.5, 2.6, r));
+  vec2 body = spin(a - PI / 2.0) * (c * vec2(0.62, 1.0) * mix(0.3, 0.52, hash(home.w + 2.0)) * squeeze);
+  gl_Position = vec4((vec2(cos(a), sin(a)) * r + body) / ${REACH}.0, 0, 1);
+}`, INK);
+
+// 3. after the bang: thrown at the camera, then some of them write the name
+const thrown = program(LETTER + `
+void main() {
+  float s = time - BANG, u = hash(home.w + 1.0) * 2.0 - 1.0, a = hash(home.w + 6.0) * 2.0 * PI;
+  vec3 way = vec3(sqrt(1.0 - u * u) * vec2(cos(a), sin(a)), u);
+  float speed = mix(1.2, 5.2, hash(home.w + 3.0));
+  vec3 p = way * speed * (1.0 - exp(-1.5 * s)) * 1.25 + way * s * 0.12;
+  float k = clamp((s - 0.9 - 0.7 * hash(home.w + 8.0)) / 1.3, 0.0, 1.0);
+  k = place.z * k * k * (3.0 - 2.0 * k);
+  p = mix(p, vec3(place.xy * 2.0, 0.0), k);
+  p.xy += place.z * k * 0.006 * vec2(sin(time * 2.0 + home.w), cos(time * 1.7 + home.w * 2.0));
+  float deep = 3.4 - p.z;                       // distance from the camera
+  vec2 c = corner(), body = spin((1.0 - k) * (a + s * (u * 3.0))) * (c * vec2(0.62, 1.0));
+  look(c);
+  float size = mix(0.085, 0.056, k);
+  tint = mix(mix(vec3(0.55, 0.72, 1.0), vec3(1.0, 0.72, 0.45), hash(home.w + 5.0)), vec3(1.0, 0.97, 0.9), k);
+  heat = step(0.0, s) * smoothstep(0.25, 0.7, deep) * mix(mix(3.0, 0.3, smoothstep(0.3, 3.2, s)), 1.25 + 0.7 * sin(time * 3.0 - place.x * 9.0), k);
+  gl_Position = vec4((p.xy + body * size) / deep * 1.7 / vec2(aspect, 1.0), 0, 1);
+  if (deep < 0.2) gl_Position = vec4(9.0);
+}`, INK);
+
+// ---------- the editor window itself, dragged in after the letters ----------
+const windowed = program(FULL, `in vec2 uv; uniform float time, aspect; uniform sampler2D frame; out vec4 color;
+void main() {
+  vec2 p = (uv * 2.0 - 1.0) * vec2(aspect, 1.0);
+  float go = smoothstep(1.6, 4.3, time), r = length(p);
+  p = spin(-go * go * 5.0 / (0.35 + r)) * p / max(1e-3, 1.0 - go * go);
+  vec2 q = p / vec2(aspect, 1.0) * 0.5 + 0.5;
+  float inside = step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0);
+  color = vec4(texture(frame, vec2(q.x, 1.0 - q.y)).rgb * 0.68, 1.0) * inside * (1.0 - smoothstep(0.75, 1.0, go));
+}`);
+const frame = gl.createTexture();
+function paintWindow(g, w, h, code) { // the editor without its text
+  const u = h / 1420, box = (color, x, y, bw, bh, r = 0) => { g.fillStyle = color; g.beginPath(); g.roundRect(x * u, y * u, bw * u, bh * u, r * u); g.fill(); };
+  const wide = w / u, say = (words, x, y, color) => { g.fillStyle = color; g.fillText(words, x * u, y * u); };
+  g.font = `500 ${16 * u}px "JetBrains Mono", Menlo, Consolas, monospace`;
+  g.textBaseline = "middle";
+  g.textAlign = "left";
+  box("#1f1e22", 0, 0, wide, 1420);
+  box("#36343a", 0, 0, wide, 36);
+  ["#ff5f57", "#febc2e", "#28c840"].forEach((c, i) => box(c, 18 + i * 26, 10, 16, 16, 8));
+  box("#48464c", wide / 2 - 330, 6, 660, 25, 6);
+  say("black-hole", wide / 2 - 50, 19, "#b5b3b8");
+  box("#2a282d", 0, 36, wide, 32);
+  box("#1f1e22", 62, 36, 220, 32);
+  box("#4aa8ff", 62, 36, 220, 2);
+  say("<>", 78, 53, "#e8833d");
+  say("index.html", 108, 53, "#e6e4ea");
+  box("#2a282d", 0, 36, 62, 1400);
+  for (let i = 0; i < 5; i++) { box(i ? "#77757b" : "#f2f0f6", 19, 90 + i * 58, 24, 24, 5); box("#2a282d", 22, 93 + i * 58, 18, 18, 3); }
+  code.forEach((line, n) => { // the little map of the whole file on the right
+    const from = line.search(/\S/), y = 74 + n * 2.6;
+    if (y < 1366) box(line.trim().startsWith("//") ? "#5d7a40" : "#5f7686", wide - 142 + from * 1.3, y, Math.min(130 - from * 1.3, (line.length - from) * 1.3), 1.7);
+  });
+  box("#a930e0", 0, 1374, wide, 46);
+}
+function drawFrame(w, h) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  paintWindow(c.getContext("2d"), w, h, codeLines());
+  gl.bindTexture(gl.TEXTURE_2D, frame);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.generateMipmap(gl.TEXTURE_2D);
+}
+
+// ---------- the black hole ----------
+// One ray of light per pixel, walked backwards from the camera. Gravity bends it at every step,
+// so the code behind the hole smears into a ring and the far side of the disc appears above it.
+const hole = program(FULL, `in vec2 uv; out vec4 color;
+uniform sampler2D page, disc;
+uniform float time, aspect, mass, distance, gas, squeeze, sky;
+uniform vec3 up;                                 // which way the disc faces
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.0), f.x), f.y);
+}
+vec3 stars(vec3 v) {
+  vec3 sum = vec3(0);
+  vec2 p = vec2(atan(v.x, -v.z), asin(clamp(v.y, -1.0, 1.0))) + time * 0.012;
+  for (float k = 0.0; k < 3.0; k++) {
+    vec2 g = p * (34.0 + 30.0 * k), i = floor(g);
+    float h = hash(i + k * 17.0);
+    float d = length(fract(g) - 0.2 - 0.6 * vec2(hash(i + 3.0), hash(i + 8.0)));
+    sum += step(0.78, h) * smoothstep(0.09, 0.0, d) * mix(vec3(0.6, 0.75, 1), vec3(1, 0.8, 0.6), hash(i + 5.0)) * (0.5 + 3.0 * pow(hash(i + 1.0), 6.0));
+  }
+  return sum + vec3(0.05, 0.02, 0.09) * pow(noise(p * 2.0 + 4.0), 2.0);
+}
+void main() {
+  vec3 p = vec3(0, 0, distance), v = normalize(vec3((uv * 2.0 - 1.0) * vec2(aspect, 1) * 0.6, -1));
+  vec3 side = normalize(cross(up, vec3(0.02, 0.0, 1.0) + up.yzx * 0.01)), front = cross(up, side);
+  vec3 twist = cross(p, v), light = vec3(0);
+  float swing = dot(twist, twist), clear = 1.0, lost = 0.0;
+  for (int i = 0; i < 170; i++) {
+    float r = length(p);
+    if (r < mass) { lost = 1.0; break; }         // crossed the horizon: this pixel is black
+    if (p.z < -6.0 || r > distance * 1.5) break;
+    float stride = clamp(r * 0.11, 0.03, 0.9);
+    vec3 was = p;
+    v -= 1.5 * mass * swing * p / pow(r, 5.0) * stride; // the bend
+    p += v * stride;
+    float a = dot(was, up), b = dot(p, up);
+    if (a * b < 0.0 && gas > 0.0) {              // the ray went through the disc
+      vec3 hit = mix(was, p, a / (a - b));
+      float d = length(hit);
+      if (d < ${REACH}.0 && d > 2.0 * squeeze) {
+        vec2 q = vec2(dot(hit, side), dot(hit, front));
+        float angle = atan(q.y, q.x), e = d / max(squeeze, 0.05);
+        vec2 lane = vec2(cos(angle - 5.0 * time * pow(e, -1.5)), sin(angle - 5.0 * time * pow(e, -1.5)));
+        float mist = noise(vec2(e * 5.0, 0.0) + lane * 2.6) * 0.6 + noise(vec2(e * 17.0, 7.0) + lane * 3.4) * 0.5;
+        float edge = smoothstep(2.3, 3.1, e) * smoothstep(8.8, 5.0, e);
+        vec3 hot = mix(vec3(0.75, 0.13, 0.02), vec3(1.0, 0.72, 0.4), smoothstep(7.0, 2.8, e));
+        vec3 way = normalize(cross(up, hit));
+        float toward = pow(1.0 - 0.52 * dot(way, normalize(v)) * inversesqrt(max(d, 1.0)) * 1.7, 3.0); // the side coming at us is brighter
+        float cover = edge * mist * mist * 0.85 * gas;
+        vec4 code = textureLod(disc, q / ${REACH}.0 * 0.5 + 0.5, 0.0);
+        light += clear * toward * (hot * cover * 1.7 * mix(0.35, 1.5, smoothstep(6.5, 2.8, e)) + code.rgb * 0.8 * smoothstep(9.0, 7.6, e));
+        clear *= 1.0 - clamp(cover * 0.6 + code.a * 0.55, 0.0, 0.92);
+      }
+    }
+  }
+  if (lost < 0.5) {
+    vec3 behind = stars(normalize(v)) * sky;
+    if (p.z < -6.0 && v.z < 0.0) {               // it reached the editor window behind the hole
+      vec2 q = (p.xy - v.xy / v.z * (p.z + 6.0)) / ((distance + 6.0) * 0.6) / vec2(aspect, 1) * 0.5 + 0.5;
+      if (q == clamp(q, 0.0, 1.0)) { vec4 c = texture(page, q); behind = behind * (1.0 - c.a) + c.rgb; }
+    }
+    light += clear * behind;
+  }
+  color = vec4(light, 1);
+}`);
+
+// ---------- the galaxy ----------
+const STARS = 60000;
+const galaxy = program(`uniform float time, aspect, unit; out vec3 tint;
+void main() {
+  float i = float(gl_VertexID), s = time - ${BANG.toFixed(2)}, core = step(hash(i), 0.24);
+  float r = mix(0.12 + 2.5 * pow(hash(i + 0.5), 0.75), 0.42 * pow(hash(i + 0.5), 1.6), core), arm = floor(hash(i + 0.2) * 2.0) * PI;
+  float loose = (hash(i + 0.7) + hash(i + 0.9) + hash(i + 0.4) - 1.5) * mix(0.75, 3.0, core);
+  float open = 1.0 - exp(-1.7 * s);
+  float a = arm + 2.3 * log(r + 0.25) + loose - 0.22 * s / (r + 0.35) - 3.0 * (1.0 - open);
+  vec3 p = vec3(cos(a) * r, (hash(i + 0.6) + hash(i + 0.8) - 1.0) * mix(0.09, 0.3 * (0.5 - r) + 0.04, core), sin(a) * r) * open;
+  float lean = mix(1.35, 0.62, smoothstep(0.0, 5.0, s));  // the camera rises over it
+  p.yz = spin(lean) * p.yz;
+  p.xy = spin(0.42) * p.xy;
+  float deep = 3.3 - p.z - 0.05 * s;
+  float bright = pow(hash(i + 0.3), 9.0);
+  vec3 cloud = mix(vec3(0.32, 0.5, 1.0), vec3(1.0, 0.32, 0.55), step(0.86, hash(i + 0.15)));
+  tint = mix(cloud, vec3(1.0, 0.74, 0.42), smoothstep(1.0, 0.15, r)) * (0.16 + 2.6 * bright) * (1.0 + 6.0 * exp(-2.6 * s));
+  gl_PointSize = unit * (1.7 + 2.6 * bright) * 3.3 / deep;
+  gl_Position = vec4((p.xy / deep * 1.7 - vec2(0.0, 0.14 * smoothstep(0.3, 2.5, s))) / vec2(aspect, 1.0), 0, 1);
+  if (s < 0.0 || deep < 0.15) gl_Position = vec4(9.0);
+}`, `in vec3 tint; out vec4 color; void main() { float d = length(gl_PointCoord - 0.5); color = vec4(tint * smoothstep(0.5, 0.05, d), 0); }`);
+
+// ---------- glow: shrink the picture again and again, then add the blurry copies back ----------
+const shrink = program(FULL, `in vec2 uv; uniform sampler2D from; uniform vec2 dot_; out vec4 color;
+void main() { color = (texture(from, uv + dot_) + texture(from, uv - dot_) + texture(from, uv + vec2(dot_.x, -dot_.y)) + texture(from, uv + vec2(-dot_.x, dot_.y))) / 4.0; }`);
+const finish = program(FULL, `in vec2 uv; uniform sampler2D from, glow; uniform float flash; uniform vec2 size; out vec4 color;
+void main() {
+  vec3 c = texture(from, uv).rgb + texture(glow, uv).rgb * 0.16 + flash * vec3(1.0, 0.95, 0.9);
+  c = 1.0 - exp(-c * 1.25);
+  color = vec4(c * c * 0.25 + c * 0.77 + (hash(uv * size) - 0.5) / 255.0, 1);
+}`);
+
+// ---------- set the letters out like an editor would ----------
+const quads = gl.createVertexArray(), nothing = gl.createVertexArray(), buffer = gl.createBuffer();
+let COUNT = 0, layers = null;
+const INKS = { word: [0.64, 0.86, 0.98], key: [0.37, 0.66, 0.9], text: [0.86, 0.58, 0.44], number: [0.73, 0.84, 0.64], note: [0.5, 0.68, 0.32], other: [0.88, 0.88, 0.88] };
+function nameDots(want) { // print the name on a hidden canvas and keep a grid of the inked pixels
+  const c = document.createElement("canvas"), g = c.getContext("2d", { willReadFrequently: true });
+  c.width = 1000;
+  c.height = 420;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.font = "900 300px Arial, Helvetica, sans-serif";
+  const size = Math.min(300, (300 * 960) / g.measureText(NAME.toUpperCase()).width);
+  g.font = `900 ${size}px Arial, Helvetica, sans-serif`;
+  g.fillText(NAME.toUpperCase(), 500, 210);
+  const ink = g.getImageData(0, 0, 1000, 420).data;
+  for (let step = 6; ; step += 0.5) {
+    const dots = [];
+    for (let y = 0; y < 420; y += step) for (let x = 0; x < 1000; x += step) if (ink[(Math.floor(y) * 1000 + Math.floor(x)) * 4 + 3] > 120) dots.push([(x - 500) / 1000, (210 - y) / 1000]);
+    if (dots.length <= want) return dots;
+  }
+}
+const codeLines = () => text.replace(/\t/g, "  ").split("\n").filter((l) => l.trim());
+function* inked(line) { // split a line into words and give each one its colour
+  for (const word of line.match(/\/\/.*$|"[^"]*"|`[^`]*`|[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|\s+|./g) || [])
+    yield [word, INKS[/^\/\//.test(word) ? "note" : /^["`]/.test(word) ? "text" : /^\d/.test(word) ? "number" : /^(const|let|function|return|for|if|else|new|of|float|vec2|vec3|vec4|void)$/.test(word) ? "key" : /^[A-Za-z_$]/.test(word) ? "word" : "other"]];
+}
+function layOut(aspect) {
+  const row = 2 / ROWS, col = row * 0.42, out = [];
+  let lines = codeLines();
+  if (pasted) { // short text is repeated until it fills the window
+    const wide = Math.max(8, Math.floor((2 * aspect - 0.46) / col)), all = lines.map((l) => l.trim()).join(" ") + "   ", page = all.repeat(Math.ceil((wide * ROWS) / all.length));
+    lines = Array.from({ length: ROWS }, (_, n) => page.slice(n * wide, (n + 1) * wide));
+  }
+  const first = lines.length > 90 ? 34 : 0;
+  const add = (char, x, y, ink) => out.push([x, y, clamp(char.charCodeAt(0) - 32, 0, 99), out.length, ...ink]);
+  for (let n = 0; n < ROWS - 4; n++) {
+    const y = 1 - (n + 2.9) * row, left = -aspect + 0.215;
+    [...String(first + n + 1).padStart(4)].forEach((c, i) => c > " " && add(c, -aspect + 0.11 + i * col, y, [0.42, 0.42, 0.45]));
+    let x = left;
+    for (const [word, ink] of inked(lines[(first + n) % lines.length])) for (const c of word) { if (c !== " " && x < aspect - 0.23) add(c, x, y, ink); x += col; }
+  }
+  const dots = nameDots(Math.min(850, out.length * 0.7)), order = out.map((_, i) => i).sort((a, b) => rand(a) - rand(b));
+  const data = new Float32Array(out.length * 10);
+  out.forEach((o, i) => data.set([...o, 0, 0, 0], i * 10));
+  const fit = Math.min(0.98, aspect * 1.85); // keeps a long name on a narrow phone
+  dots.forEach(([x, y], n) => data.set([x * fit, y * fit + 0.27, 1], order[n] * 10 + 7));
+  COUNT = out.length;
+  gl.bindVertexArray(quads);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  [[0, 4, 0], [1, 3, 16], [2, 3, 28]].forEach(([at, n, from]) => {
+    gl.enableVertexAttribArray(at);
+    gl.vertexAttribPointer(at, n, gl.FLOAT, false, 40, from);
+    gl.vertexAttribDivisor(at, 1);
+  });
+}
+function size(w, h, shape = w / h) {
+  canvas.width = w;
+  canvas.height = h;
+  if (layers) [layers.page, layers.disc, layers.scene, ...layers.glow].forEach((l) => l.free());
+  layers = { page: layer(w, h), disc: layer(2048, 2048), scene: layer(w, h), glow: [] };
+  for (let k = 1; k < 7; k++) layers.glow.push(layer(Math.max(2, w >> k), Math.max(2, h >> k)));
+  drawFrame(w, h);
+  layOut(shape);
+}
+function letters(p, values, blend) {
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, blend);
+  gl.bindVertexArray(quads);
+  use(p, { atlas, aspect: canvas.width / canvas.height, ...values });
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, COUNT);
+  gl.disable(gl.BLEND);
+  gl.bindVertexArray(nothing);
+}
+
+// ---------- one frame, worked out from the time alone ----------
+function draw(time) {
+  const { page, disc, scene, glow } = layers, aspect = canvas.width / canvas.height;
+  gl.bindVertexArray(nothing);
+  if (time < BANG) {
+    into(page);
+    use(windowed, { time, aspect, frame });
+    paint();
+    letters(editor, { time }, gl.ONE_MINUS_SRC_ALPHA);
+
+    const squeeze = 1 - ease(COLLAPSE, COLLAPSE + 1.05, time) * 0.995;
+    into(disc);
+    letters(orbiting, { time, squeeze }, gl.ONE_MINUS_SRC_ALPHA);
+
+    // the disc starts flat on the screen, then leans back until we see it almost from the side
+    const lean = mix(0.12, 1.42, ease(3.0, 6.4, time)) - 0.32 * ease(6.4, 10, time), roll = mix(0.2, 0.62, ease(3, 9, time));
+    into(scene);
+    use(hole, {
+      page: page.tex, disc: disc.tex, time, aspect, squeeze,
+      mass: (0.1 * ease(-0.6, 0.1, time) + 0.9 * ease(-0.6, 4.4, time)) * squeeze,
+      distance: mix(17, 13.5, ease(4, 9.5, time)),
+      gas: ease(1.2, 4.6, time) + 2.5 * ease(COLLAPSE, COLLAPSE + 0.9, time),
+      sky: ease(2.5, 5, time) * (1 - 0.9 * ease(COLLAPSE, COLLAPSE + 1, time)),
+      up: [Math.sin(lean) * -Math.sin(roll), Math.sin(lean) * Math.cos(roll), Math.cos(lean)],
+    });
+    paint();
+  } else {
+    into(scene);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    use(galaxy, { time, aspect, unit: canvas.height / 950 });
+    gl.drawArrays(gl.POINTS, 0, STARS);
+    letters(thrown, { time }, gl.ONE);
+  }
+  let from = scene;
+  for (const g of glow) { into(g); use(shrink, { from: from.tex, dot_: [0.5 / from.w, 0.5 / from.h] }); paint(); from = g; }
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  for (let k = glow.length - 1; k > 0; k--) { into(glow[k - 1], false); use(shrink, { from: glow[k].tex, dot_: [1 / glow[k].w, 1 / glow[k].h] }); paint(); }
+  gl.disable(gl.BLEND);
+  into(null);
+  const s = time - BANG;
+  use(finish, { from: scene.tex, glow: glow[0].tex, size: [canvas.width, canvas.height], flash: s < 0 ? 0 : 6 * Math.exp(-s * 9) });
+  paint();
+}
+
+const resize = () => size(Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio));
+let began = performance.now();
+function loop(now) {
+  draw((((now - began) / 1000) % LENGTH + LENGTH) % LENGTH);
+  requestAnimationFrame(loop);
+}
+addEventListener("resize", resize);
+addEventListener("click", () => (began = performance.now()));
+addEventListener("paste", (e) => {
+  const words = e.clipboardData.getData("text");
+  if (words.trim()) { text = words; pasted = true; resize(); began = performance.now(); }
+});
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

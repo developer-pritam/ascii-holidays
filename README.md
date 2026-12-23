@@ -2,6 +2,16 @@
 
 Small pages from my reels. Plain HTML, CSS and JavaScript: no build step, no libraries.
 
+## Black hole
+
+[`grand/black-hole`](grand/black-hole) opens on its own source code, then a black hole eats it. The letters become the glowing disc, the hole collapses, and they come back as a galaxy that spells a name. One file, no libraries.
+
+- **Feed it anything:** paste text into the page with Ctrl+V (Cmd+V on a Mac). A bad email works well.
+- **Put a name on it:** add `#` and a name to the end of the address, like `index.html#Emma`, and press Enter.
+- **Watch it again:** click.
+
+It needs a browser with WebGL 2, which is any recent one. For every pixel, the page walks a ray of light backwards from the camera and bends it a little at each step, the way gravity does. That is why the far side of the disc shows up above the hole.
+
 ## Drone shows
 
 Thousands of glowing dots take off from a city at night, form a ball, then fly into a picture. Each show is one file.
