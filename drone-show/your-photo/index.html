@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drone show</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #020106; overflow: hidden; cursor: pointer; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    input { display: none; }
+  </style>
+</head>
+<body>
+<canvas></canvas>
+<input type="file" accept="image/*">
+<script>
+// Every drone is one glowing dot. Nothing is recorded: each frame is worked out from the time alone.
+const canvas = document.querySelector("canvas"), pen = canvas.getContext("2d");
+const glow = document.createElement("canvas"), soft = glow.getContext("2d");
+const TAU = Math.PI * 2, GOLDEN = Math.PI * (3 - Math.sqrt(5));
+const clamp = (v, a = 0, b = 1) => Math.min(Math.max(v, a), b);
+const ease = (v) => ((v = clamp(v)), v * v * v * (v * (v * 6 - 15) + 10)); // starts and lands at zero speed
+const mix = (a, b, k) => a + (b - a) * k;
+const rand = (i) => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+
+// The stage is 1600 x 950 units with 0,0 in the middle, whatever the size of the window.
+let W, H, U;
+function resize() {
+  W = canvas.width = innerWidth * devicePixelRatio;
+  H = canvas.height = innerHeight * devicePixelRatio;
+  U = Math.min(W / 1600, H / 950);
+  glow.width = Math.ceil(W / 4);
+  glow.height = Math.ceil(H / 4);
+}
+
+// ---------- the city: dark blocks with a few windows still lit ----------
+const blocks = [];
+for (let x = -1500, i = 0; x < 1500; i++) {
+  const w = 26 + rand(i) * 60, tall = rand(i + 50) > 0.8 ? 70 : 0;
+  blocks.push({ x, w, h: 34 + rand(i + 900) * 62 + tall, id: i });
+  x += w;
+}
+const roof = (x) => 475 - (blocks.find((b) => x >= b.x && x < b.x + b.w)?.h ?? 40);
+function city(t) {
+  const sky = pen.createLinearGradient(0, H / 2 + 190 * U, 0, H / 2 + 475 * U);
+  sky.addColorStop(0, "rgba(40,14,84,0)");
+  sky.addColorStop(1, "rgba(74,28,132,.42)");
+  pen.fillStyle = sky;
+  pen.fillRect(0, H / 2, W, H);
+  for (const b of blocks) {
+    pen.fillStyle = "#050409";
+    pen.fillRect(W / 2 + b.x * U, H / 2 + (475 - b.h) * U, b.w * U + 1, b.h * U + H);
+    if (b.h > 110) pen.fillRect(W / 2 + (b.x + b.w / 2) * U, H / 2 + (450 - b.h) * U, 2 * U, 26 * U); // antenna
+    for (let wx = 7; wx < b.w - 6; wx += 9) for (let wy = 9; wy < b.h - 4; wy += 12) {
+      const r = rand(b.id * 97 + wx * 13 + wy);
+      if (r < 0.84) continue;
+      pen.fillStyle = `rgba(255,214,150,${0.25 + 0.4 * rand(r * 999) + 0.08 * Math.sin(t * 2 + r * 90)})`;
+      pen.fillRect(W / 2 + (b.x + wx) * U, H / 2 + (475 - b.h + wy) * U, 3 * U, 4 * U);
+    }
+  }
+}
+
+// ---------- formations: where drone i belongs, as [x, y, z, hue, saturation, light, size] ----------
+function ground(i) {
+  const x = mix(-620, 620, rand(i + 7));
+  return [x, roof(x) - 3, 0, 18, 80, 40 + 22 * rand(i + 3), 3.6];
+}
+function sphere(i, t) { // a golden-angle spiral spaces the dots evenly
+  const y = 1 - (2 * (i + 0.5)) / COUNT, r = Math.sqrt(1 - y * y), a = i * GOLDEN + t * 0.55;
+  return [Math.cos(a) * r * 285, y * 285 - 60, Math.sin(a) * r * 285, 14 + 18 * y, 88, 70, 3.7];
+}
+// Turn words into dots: print them on a hidden canvas and keep a grid of the inked pixels.
+function dotsOf(text, size, step, y, weight = 900) {
+  const c = document.createElement("canvas"), g = c.getContext("2d", { willReadFrequently: true });
+  c.width = 1500;
+  c.height = Math.ceil(size * 1.3);
+  g.font = `${weight} ${size}px Arial, Helvetica, sans-serif`;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(text, 750, c.height / 2, 1400);
+  const ink = g.getImageData(0, 0, c.width, c.height).data, dots = [];
+  for (let row = 0, py = 0; py < c.height; py += step * 0.866, row++)
+    for (let px = (row % 2) * step / 2; px < c.width; px += step)
+      if (ink[(Math.floor(py) * c.width + Math.floor(px)) * 4 + 3] > 120) dots.push([px - 750, py - c.height / 2 + y]);
+  return dots;
+}
+
+// ---------- flying: follow the list of stages, leaving at slightly different times ----------
+function fly(i, t) {
+  let p = ground(i);
+  for (const [at, shape, travel, wait] of STAGES) {
+    const k = ease((t - at - rand(i * 3 + at * 10) * wait) / travel);
+    if (k <= 0) break;
+    const q = shape(i, t), bend = Math.sin(k * Math.PI) * 70; // curve a little on the way
+    const turn = rand(i + 41) * TAU;
+    p = q.map((v, n) => mix(p[n], v, k));
+    p[0] += Math.cos(turn + k * 3) * bend;
+    p[1] += Math.sin(turn + k * 3) * bend * 0.7;
+  }
+  return p;
+}
+function drones(t) {
+  pen.globalCompositeOperation = "lighter";
+  pen.lineCap = "round";
+  for (let i = 0; i < COUNT; i++) {
+    const [x, y, z, h, s, l, size] = fly(i, t), [ox, oy, oz] = fly(i, t - 0.045);
+    const near = 1500 / (1500 - z), was = 1500 / (1500 - oz), far = Math.hypot(x - ox, y - oy);
+    const trail = Math.min(1, 24 / (far + 0.01)) * (far < 200); // short light trails, none for a flake that wraps around
+    const fade = clamp(0.66 + z / 620, 0.2, 1) * clamp(9 / far, 0.22, 1); // the far side is dimmer
+    pen.strokeStyle = `hsla(${h},${s}%,${l}%,${fade})`;
+    pen.lineWidth = size * U * near;
+    pen.beginPath();
+    pen.moveTo(W / 2 + mix(x * near, ox * was, trail) * U, H / 2 + mix(y * near, oy * was, trail) * U);
+    pen.lineTo(W / 2 + x * near * U + 0.01, H / 2 + y * near * U);
+    pen.stroke();
+  }
+}
+
+// ---------- fireworks: one shell every BEAT seconds ----------
+const BEAT = 0.8;
+function fireworks(t) {
+  for (let n = Math.max(0, Math.floor((t - FIRE) / BEAT) - 3); FIRE + n * BEAT < t; n++) {
+    const age = t - FIRE - n * BEAT, side = n % 2 ? 1 : -1;
+    const x = side * (430 + 250 * rand(n + 5)), y = mix(-330, 120, rand(n + 70)), hue = Math.floor(rand(n + 20) * 360);
+    if (age < 0.5) { // the climb
+      const k = age / 0.5, from = mix(420, y, 1 - (1 - k) ** 2);
+      line(x, from, x, from + 46 * (1 - k), `hsla(40,100%,80%,${0.8 - 0.5 * k})`, 3);
+      continue;
+    }
+    const b = (age - 0.5) / 1.7, reach = (90 + 80 * rand(n + 33)) * (1 - (1 - b) ** 3);
+    if (b > 1) continue;
+    for (let j = 0; j < 64; j++) {
+      const a = (j / 64) * TAU, r = reach * (n % 3 ? 0.55 + 0.45 * rand(j + n * 64) : 1), tail = r * mix(0.8, 0.96, b), drop = 46 * b * b;
+      line(x + Math.cos(a) * tail, y + Math.sin(a) * tail + drop, x + Math.cos(a) * r, y + Math.sin(a) * r + drop, `hsla(${hue + (j % 2) * 30},95%,68%,${(1 - b) ** 1.1})`, 4);
+    }
+  }
+}
+function line(x1, y1, x2, y2, color, width) {
+  pen.strokeStyle = color;
+  pen.lineWidth = width * U;
+  pen.beginPath();
+  pen.moveTo(W / 2 + x1 * U, H / 2 + y1 * U);
+  pen.lineTo(W / 2 + x2 * U, H / 2 + y2 * U);
+  pen.stroke();
+}
+
+// ---------- one frame ----------
+function draw(t) {
+  pen.globalCompositeOperation = "source-over";
+  pen.fillStyle = "#020106";
+  pen.fillRect(0, 0, W, H);
+  city(t);
+  drones(t);
+  fireworks(t);
+  soft.globalCompositeOperation = "copy"; // the glow is the same picture, small and blurred, added on top
+  soft.filter = `blur(${2.6 * U}px)`;
+  soft.drawImage(canvas, 0, 0, glow.width, glow.height);
+  pen.globalAlpha = 0.85;
+  pen.drawImage(glow, 0, 0, W, H);
+  pen.globalAlpha = 1;
+}
+
+// ---------- this show: your photo ----------
+let COUNT = 0, face = [], words = [];
+const FIRE = 6.6, LENGTH = 20, WANT = 5000; // about this many drones for the face
+const NAME = decodeURIComponent(location.hash.slice(1)).toUpperCase(); // index.html#Sam
+
+function read(photo, w, h) { // the photo's pixels at a small size
+  const c = document.createElement("canvas"), g = c.getContext("2d", { willReadFrequently: true });
+  c.width = w;
+  c.height = h;
+  g.imageSmoothingQuality = "high";
+  g.drawImage(photo, 0, 0, w, h);
+  return g.getImageData(0, 0, w, h).data;
+}
+function toHue(r, g, b) {
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b) || 1;
+  const h = max === r ? (g - b) / d : max === g ? 2 + (b - r) / d : 4 + (r - g) / d;
+  return d < 22 ? 30 : h * 60; // greys become warm white
+}
+function usePhoto(photo) {
+  const pw = photo.naturalWidth || photo.width, ph = photo.naturalHeight || photo.height;
+  const tall = 690, wide = Math.min(900, (tall * pw) / ph), w = Math.round(wide), h = tall;
+  const px = read(photo, w, h), blur = document.createElement("canvas");
+  blur.width = Math.round(w / 46); // shrink it, then stretch it back: a soft copy that holds only the shadows
+  blur.height = Math.round(h / 46);
+  blur.getContext("2d").drawImage(photo, 0, 0, blur.width, blur.height);
+  const far = read(blur, w, h);
+  const light = (d, k) => Math.log(0.04 + (0.3 * d[k] + 0.59 * d[k + 1] + 0.11 * d[k + 2]) / 255);
+  let spots = [], step = 7;
+  for (let pass = 0; pass < 6; pass++) { // widen or tighten the grid until the count is right
+    spots = [];
+    for (let y = step / 2, row = 0; y < h; y += step * 0.866, row++) for (let x = (row % 2) * step / 2 + 1; x < w; x += step) {
+      const k = (Math.floor(y) * w + Math.floor(x)) * 4;
+      if (px[k + 3] < 140) continue; // see-through: not part of the person
+      const own = light(px, k), shade = far[k + 3] > 60 ? light(far, k) : own;
+      spots.push({ x, y, v: own - 0.5 * shade, hue: toHue(px[k], px[k + 1], px[k + 2]) }); // even out the lighting, keep the features
+    }
+    step *= Math.sqrt(spots.length / WANT);
+  }
+  const sorted = spots.map((p) => p.v).sort((a, b) => a - b), lo = sorted[Math.floor(sorted.length * 0.03)], hi = sorted[Math.floor(sorted.length * 0.97)];
+  face = spots.map(({ x, y, v, hue }) => {
+    const k = clamp((v - lo) / (hi - lo)) ** 1.25, end = clamp((h - y) / 90); // fades out at the neck
+    const dx = (x / w - 0.5) * 2, dy = (y / h - 0.5) * 2, bulge = 130 * Math.sqrt(Math.max(0, 1 - dx * dx * 0.9 - dy * dy * 0.6));
+    return [x - w / 2, y - 425, bulge, hue, mix(50, 88, k), mix(24, 80, k) * mix(0.3, 1, end), step * mix(0.2, 0.8, k) * mix(0.4, 1, end)];
+  });
+  words = NAME ? dotsOf(NAME, 104, 8, 330, 700) : [];
+  COUNT = face.length + words.length;
+}
+
+function portrait(i, t) {
+  if (i >= face.length) return [...words[i - face.length], 0, 30, 100, 76, 4.6];
+  const [x, y, z, h, s, l, size] = face[i], turn = 0.2 * Math.sin((t - 6) * 0.9); // looks left and right a little
+  const shine = Math.max(0, Math.sin(t * 1.6 - (x + y) / 170)) ** 12 * 9;
+  return [x * Math.cos(turn) + z * Math.sin(turn), y, z * Math.cos(turn) - x * Math.sin(turn) - 60, h, s, l + shine, size];
+}
+
+const STAGES = [ // start, shape, seconds in the air, spread between the first and last drone
+  [0.1, sphere, 1.7, 0.7],
+  [3.5, portrait, 1.8, 0.9],
+];
+
+let began = performance.now();
+function loop(now) {
+  draw(((now - began) / 1000) % LENGTH);
+  requestAnimationFrame(loop);
+}
+addEventListener("resize", resize);
+
+// Choose a photo with a click, or drop one on the page. It never leaves your computer.
+const picker = document.querySelector("input");
+function load(file) {
+  if (!file) return;
+  const reader = new FileReader(), photo = new Image();
+  photo.onload = () => { usePhoto(photo); began = performance.now(); };
+  reader.onload = () => (photo.src = reader.result);
+  reader.readAsDataURL(file);
+}
+picker.onchange = () => load(picker.files[0]);
+addEventListener("click", (e) => e.target !== picker && picker.click());
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); load(e.dataTransfer.files[0]); });
+
+function smiley() { // drawn until you choose a photo
+  const c = document.createElement("canvas"), g = c.getContext("2d");
+  c.width = c.height = 600;
+  const shade = g.createRadialGradient(230, 200, 20, 300, 300, 300);
+  shade.addColorStop(0, "#ffe9a8");
+  shade.addColorStop(1, "#e08a1e");
+  g.fillStyle = shade;
+  g.beginPath(); g.arc(300, 300, 290, 0, TAU); g.fill();
+  g.fillStyle = g.strokeStyle = "#1a0d02";
+  g.lineWidth = 30;
+  g.lineCap = "round";
+  for (const x of [205, 395]) { g.beginPath(); g.ellipse(x, 225, 28, 46, 0, 0, TAU); g.fill(); }
+  g.beginPath(); g.arc(300, 320, 150, 0.35, Math.PI - 0.35); g.stroke();
+  return c;
+}
+usePhoto(smiley());
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

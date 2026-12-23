@@ -8,11 +8,12 @@ Thousands of glowing dots take off from a city at night, form a ball, then fly i
 
 | Folder | What the drones draw |
 |---|---|
+| [`drone-show/your-photo`](drone-show/your-photo) | **You.** Click the page and pick a photo. It stays on your computer. A close-up works best, and a PNG with the background removed looks even better |
 | [`drone-show/christmas-tree`](drone-show/christmas-tree) | A turning Christmas tree with blinking lights |
 | [`drone-show/new-year-2027`](drone-show/new-year-2027) | 2026, which bursts at midnight and comes back as 2027 |
 | [`drone-show/snow-globe`](drone-show/snow-globe) | A snow globe that gets a good shake |
 
-Download the repo (**Code → Download ZIP**), unzip it, and open an `index.html` on a computer. Click to watch it again. Add a name to the end of the address, like `index.html#Mom`, and the drones spell it.
+Download the repo (**Code → Download ZIP**), unzip it, and open an `index.html` on a computer. Click to watch it again (or, in `your-photo`, to pick a photo). Add a name to the end of the address, like `index.html#Mom`, and the drones spell it.
 
 To draw something else, write a function that returns `[x, y, z, hue, saturation, light]` for drone `i` at time `t`, and put it in `STAGES`.
 
